@@ -3,14 +3,17 @@ Risk Manager - PyQt5 single-file application with Advanced Candlestick Chart
 PROFESSIONAL DARK THEME APPLIED via Qt Style Sheets (QSS).
 
 Features implemented:
-- Enforces 1% risk per trade (configurable account balance)
-- Requires Stop Loss (SL) before executing a trade
-- Calculates position size (units) based on 1% risk.
-- Suggests leverage based on position notional / account balance (rounded to 0.5)
-- Optional overrides for units and leverage, but blocks execution if they exceed suggested values
+- Enforces 1% risk per trade (configurable account balance / UNUTILISED CAPITAL)
+- SL Method toggle includes: SL Points and SL % Movement.
+- CALCULATES position size (units/lot) using new formulas (SL Points + 20, SL% + 0.2%).
+- SUGGESTS leverage based on position notional / account balance (rounded to 0.5)
+- DISPLAYS Max Leverage (100 / SL%) for SL % Movement mode.
+- Supports setting Take Profit (TP) levels (TP 1 Price, TP 1 % Position, TP 2 Price).
+- Simplified UI with concise labels and required toggles (Symbol, SL Method, Side, Order Type).
+- Blocks execution if Position/Lot Size or Leverage exceeds suggested 1% risk limits.
 - Daily limits: max 4 trades per day overall, max 2 trades per symbol per day
 - Persists trade history and daily stats in a local JSON file (trades.json)
-- INTEGRATED: Matplotlib/mplfinance Candlestick Chart with simulated data.
+- INTEGRATED: Matplotlib/mplfinance Candlestick Chart with dynamically updating symbols.
 
 Requirements:
 - Python 3.8+
@@ -44,6 +47,9 @@ DATA_FILE = "trades.json"
 DAILY_MAX_TRADES = 4
 DAILY_MAX_PER_SYMBOL = 2
 RISK_PERCENT = 1.0  # fixed 1%
+
+# List of symbols to simulate fetching from a broker API
+BROKER_SYMBOLS = ["BTCUSD", "ETHUSD", "SOLUSD", "XAUUSD", "EURUSD"]
 
 
 # --- ENHANCED DARK THEME QSS STYLE SHEET ---
@@ -253,9 +259,9 @@ def save_data(data):
         json.dump(data, f, indent=2)
 
 
-# --- Matplotlib Candlestick Widget Class ---
+# --- Matplotlib Candlestick Widget Class (Modified to accept symbol) ---
 class MatplotlibWidget(QWidget):
-    def __init__(self, parent=None):
+    def __init__(self, initial_symbol="BTCUSD", parent=None):
         super(MatplotlibWidget, self).__init__(parent)
         self.layout = QVBoxLayout()
         self.setLayout(self.layout)
@@ -263,29 +269,56 @@ class MatplotlibWidget(QWidget):
         self.fig = None
         self.canvas = None
         
-        self.data = self.generate_simulated_data() 
-        self.plot_chart(self.data)
+        # Plot the chart for the initial symbol
+        self.plot_chart(initial_symbol)
 
-    def generate_simulated_data(self):
-        """Generates synthetic OHLCV data that looks like a crypto chart."""
+    def generate_simulated_data(self, symbol):
+        """Generates synthetic OHLCV data that looks like a crypto chart, varied by symbol."""
+        # Use a deterministic seed based on the symbol for consistent, but different, data
+        np.random.seed(sum(ord(c) for c in symbol)) 
         dates = pd.date_range(start='2025-01-01', periods=80, freq='H') 
         
-        base_price = 27000.00
-        volatility = 50.0 
+        # Base price logic: High-priced symbols vs low-priced symbols
+        if 'BTC' in symbol:
+            base_price = 27000.00
+            volatility = 50.0 
+        elif 'ETH' in symbol:
+            base_price = 1800.00
+            volatility = 15.0
+        elif 'SOL' in symbol:
+            base_price = 35.00
+            volatility = 1.5
+        elif 'XAU' in symbol: # Gold/Metals
+            base_price = 1900.00
+            volatility = 2.0
+        elif 'EUR' in symbol: # Forex
+            base_price = 1.0800 
+            volatility = 0.0005 
+        else: # Default 
+            base_price = 1.0000 
+            volatility = 0.0005 
+
         price_changes = np.random.randn(80).cumsum() * 0.1
         prices = base_price + price_changes * volatility * 10 
         
         df = pd.DataFrame(index=dates)
         df['Close'] = prices
         df['Open'] = df['Close'].shift(1).fillna(base_price) 
-        df['High'] = df[['Open', 'Close']].max(axis=1) + np.random.uniform(5, 20, 80)
-        df['Low'] = df[['Open', 'Close']].min(axis=1) - np.random.uniform(5, 20, 80)
+        
+        # Add random noise for high/lows relative to price level
+        high_noise = np.random.uniform(0.0001 * base_price, 0.001 * base_price, 80)
+        low_noise = np.random.uniform(0.0001 * base_price, 0.001 * base_price, 80)
+        
+        df['High'] = df[['Open', 'Close']].max(axis=1) + high_noise
+        df['Low'] = df[['Open', 'Close']].min(axis=1) - low_noise
         df['Volume'] = np.random.randint(5000, 15000, 80)
         
         return df[['Open', 'High', 'Low', 'Close', 'Volume']]
 
-    def plot_chart(self, data):
-        """Plots candlestick chart using mplfinance."""
+    def plot_chart(self, symbol):
+        """Generates data and plots candlestick chart using mplfinance."""
+        
+        data = self.generate_simulated_data(symbol)
         
         if self.canvas:
             self.layout.removeWidget(self.canvas)
@@ -294,44 +327,22 @@ class MatplotlibWidget(QWidget):
             
         data['MA20'] = data['Close'].rolling(window=20).mean()
         
-        # Use mplfinance to create the figure and axes with dark theme matching
-        mc = mpf.make_marketcolors(
-            up='g', down='r', 
-            wick='w', edge='w', 
-            volume={'up':'g','down':'r'}, 
-            ohlc='i'
-        )
+        mc = mpf.make_marketcolors(up='g', down='r', wick='w', edge='w', volume={'up':'g','down':'r'}, ohlc='i')
         s = mpf.make_mpf_style(
-            base_mpf_style='binance', 
-            marketcolors=mc, 
-            rc={'figure.facecolor':'#1e1e1e'}, 
-            gridcolor='#555555', 
-            y_on_right=True
+            base_mpf_style='binance', marketcolors=mc, rc={'figure.facecolor':'#1e1e1e'}, 
+            gridcolor='#555555', y_on_right=True
         )
 
         self.fig, self.axlist = mpf.plot(
-            data, 
-            type='candle', 
-            style=s,
-            volume=True,
-            mav=(20), 
+            data, type='candle', style=s, volume=True, mav=(20), 
             addplot=[mpf.make_addplot(data['MA20'], color='#f2a365')], 
-            title='BTCUSD Candlestick (Simulated Live Data)',
-            show_nontrading=True,
-            returnfig=True,
-            figratio=(12, 8)
+            title=f'{symbol} Candlestick Chart (Simulated)', # Dynamic Title
+            show_nontrading=True, returnfig=True, figratio=(12, 8)
         )
         
-        # Additional customization for a true dark theme
         for ax in self.axlist:
             ax.set_facecolor('#1e1e1e')
             ax.tick_params(colors='#cccccc')
-            ax.spines['bottom'].set_color('#555555')
-            ax.spines['top'].set_color('#555555')
-            ax.spines['right'].set_color('#555555')
-            ax.spines['left'].set_color('#555555')
-            ax.xaxis.label.set_color('#cccccc')
-            ax.yaxis.label.set_color('#cccccc')
             ax.title.set_color('#00aaff')
 
         self.canvas = FigureCanvas(self.fig)
@@ -345,7 +356,7 @@ class MatplotlibWidget(QWidget):
 class RiskManagerApp(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Professional Risk Manager - 1% Fixed Risk")
+        self.setWindowTitle("Risk Manager")
         self.resize(1400, 800) 
         self.setMinimumSize(1200, 700)
         
@@ -357,117 +368,166 @@ class RiskManagerApp(QWidget):
         if self.today not in self.data["stats"]:
             self.data["stats"][self.today] = {"total": 0, "by_symbol": {}}
 
+        self.unutilised_capital = 0.0
+
         self.init_ui()
         self.recalculate()
         self.refresh_ui()
 
     def init_ui(self):
         main_layout = QVBoxLayout()
-        main_layout.setSpacing(20)
+        main_layout.setSpacing(15)
         main_layout.setContentsMargins(20, 20, 20, 20)
 
-        # Enhanced Header
-        header = QLabel("RISK CONTROL DASHBOARD")
+        # Simplified Header
+        header = QLabel("RISK MANAGER")
         header.setObjectName("HeaderLabel")
         header.setAlignment(Qt.AlignCenter)
         main_layout.addWidget(header)
 
-        # Use QSplitter for resizable sections
         splitter = QSplitter(Qt.Horizontal)
 
-        # ------------------- Form Group (Input) -------------------
-        form_group = QGroupBox("POSITION SIZING")
+        # ------------------- TRADE PARAMETERS (Left Group) -------------------
+        form_group = QGroupBox("TRADE PARAMETERS")
         form_group.setObjectName("FormGroup")
         form_layout = QGridLayout()
-        form_layout.setSpacing(12)
+        form_layout.setSpacing(10)
         form_layout.setContentsMargins(15, 30, 15, 15)
 
-        # (Row 0) Account balance & Symbol
-        form_layout.addWidget(QLabel("Account Balance (USD):"), 0, 0)
+        # --- Row 0: Balance & Symbol ---
+        form_layout.addWidget(QLabel("Balance:"), 0, 0)
         self.balance_input = QDoubleSpinBox()
         self.balance_input.setRange(1, 10_000_000_000)
         self.balance_input.setValue(10000.00)
         self.balance_input.setDecimals(2)
-        self.balance_input.setToolTip("Enter your total account balance in USD.")
+        self.balance_input.setToolTip("Total capital. Assumed fully unutilised for risk calculation.")
         self.balance_input.valueChanged.connect(self.recalculate)
         form_layout.addWidget(self.balance_input, 0, 1)
 
         form_layout.addWidget(QLabel("Symbol:"), 0, 2)
-        self.symbol_input = QLineEdit("BTCUSD")
-        self.symbol_input.setToolTip("Enter the trading symbol (e.g., BTCUSD).")
-        self.symbol_input.textChanged.connect(self.recalculate)
+        self.symbol_input = QComboBox()
+        self.symbol_input.addItems(BROKER_SYMBOLS)
+        self.symbol_input.setToolTip("Select the trading symbol (simulated broker feed).")
+        # Connect to both recalculate (for risk) and chart update
+        self.symbol_input.currentIndexChanged.connect(self.recalculate)
+        self.symbol_input.currentIndexChanged.connect(self.update_chart_display) # <-- CHART UPDATE CONNECTION
         form_layout.addWidget(self.symbol_input, 0, 3)
 
-        # (Row 1) Side & Entry price
+        # --- Row 1: Side & Order Type ---
         form_layout.addWidget(QLabel("Side:"), 1, 0)
         self.side_input = QComboBox()
         self.side_input.addItems(["LONG", "SHORT"])
-        self.side_input.setToolTip("Select the trade direction.")
+        self.side_input.setToolTip("Trade direction.")
         self.side_input.currentIndexChanged.connect(self.recalculate)
         form_layout.addWidget(self.side_input, 1, 1)
 
-        form_layout.addWidget(QLabel("Entry Price:"), 1, 2)
+        form_layout.addWidget(QLabel("Order Type:"), 1, 2)
+        self.order_type_input = QComboBox()
+        self.order_type_input.addItems(["MARKET", "LIMIT"])
+        self.order_type_input.setToolTip("Select order type.")
+        form_layout.addWidget(self.order_type_input, 1, 3)
+
+        # --- Row 2: Entry Price & SL Method ---
+        form_layout.addWidget(QLabel("Entry Price:"), 2, 0)
         self.entry_input = QDoubleSpinBox()
         self.entry_input.setRange(0.0000001, 1_000_000_000)
         self.entry_input.setValue(27050.00) 
         self.entry_input.setDecimals(8)
-        self.entry_input.setToolTip("Enter the entry price for the trade.")
+        self.entry_input.setToolTip("Entry price for the trade.")
         self.entry_input.valueChanged.connect(self.recalculate)
-        form_layout.addWidget(self.entry_input, 1, 3)
+        form_layout.addWidget(self.entry_input, 2, 1)
 
-        # (Row 2) Stop loss & Suggested units
-        form_layout.addWidget(QLabel("Stop Loss (SL):"), 2, 0)
+        form_layout.addWidget(QLabel("SL Method:"), 2, 2)
+        self.sl_method_input = QComboBox()
+        self.sl_method_input.addItems(["SL Points", "SL % Movement"]) 
+        self.sl_method_input.setToolTip("Choose Stop Loss calculation method.")
+        self.sl_method_input.currentIndexChanged.connect(self.recalculate)
+        form_layout.addWidget(self.sl_method_input, 2, 3)
+
+        # --- Row 3: Stop Loss Input & Max Leverage ---
+        self.sl_label_dynamic = QLabel("Stop Loss (Points):") 
+        form_layout.addWidget(self.sl_label_dynamic, 3, 0)
         self.sl_input = QDoubleSpinBox()
         self.sl_input.setRange(0.0000001, 1_000_000_000)
-        self.sl_input.setValue(26950.00) 
-        self.sl_input.setDecimals(8)
-        self.sl_input.setToolTip("Enter the stop loss price (required).")
+        self.sl_input.setValue(100.0)
+        self.sl_input.setDecimals(4)
+        self.sl_input.setToolTip("Enter the Stop Loss value (Points or %).")
         self.sl_input.valueChanged.connect(self.recalculate)
-        form_layout.addWidget(self.sl_input, 2, 1)
+        form_layout.addWidget(self.sl_input, 3, 1)
 
-        form_layout.addWidget(QLabel("Suggested Units (1%):"), 2, 2)
+        form_layout.addWidget(QLabel("Max Leverage:"), 3, 2)
+        self.max_leverage_info = QLineEdit()
+        self.max_leverage_info.setReadOnly(True)
+        self.max_leverage_info.setStyleSheet("color: #ffcc00; font-weight: bold;")
+        self.max_leverage_info.setToolTip("100 / (SL % movement). Only for SL % Mode.")
+        form_layout.addWidget(self.max_leverage_info, 3, 3)
+        
+        # --- Row 4: TP 1 Price & TP 1 % Position ---
+        form_layout.addWidget(QLabel("TP 1 Price:"), 4, 0)
+        self.tp1_price = QDoubleSpinBox()
+        self.tp1_price.setRange(0, 1_000_000_000)
+        self.tp1_price.setValue(0.0)
+        self.tp1_price.setDecimals(8)
+        form_layout.addWidget(self.tp1_price, 4, 1)
+
+        form_layout.addWidget(QLabel("TP 1 % of Position:"), 4, 2)
+        self.tp1_percent = QDoubleSpinBox()
+        self.tp1_percent.setRange(0, 100)
+        self.tp1_percent.setValue(0.0)
+        self.tp1_percent.setDecimals(1)
+        form_layout.addWidget(self.tp1_percent, 4, 3)
+
+        # --- Row 5: TP 2 Price ---
+        form_layout.addWidget(QLabel("TP 2 Price (Full Exit):"), 5, 0)
+        self.tp2_price = QDoubleSpinBox()
+        self.tp2_price.setRange(0, 1_000_000_000)
+        self.tp2_price.setValue(0.0)
+        self.tp2_price.setDecimals(8)
+        form_layout.addWidget(self.tp2_price, 5, 1)
+        
+        # --- Row 6: Suggested Outputs ---
+        form_layout.addWidget(QLabel("Suggested Lot:"), 6, 0)
         self.suggested_units = QLineEdit()
         self.suggested_units.setReadOnly(True)
         self.suggested_units.setStyleSheet("color: #7aff00; font-weight: bold;")
-        self.suggested_units.setToolTip("Calculated units based on 1% risk.")
-        form_layout.addWidget(self.suggested_units, 2, 3)
-
-        # (Row 3) Suggested leverage & Override Units
-        form_layout.addWidget(QLabel("Suggested Leverage:"), 3, 0)
+        form_layout.addWidget(self.suggested_units, 6, 1)
+        
+        form_layout.addWidget(QLabel("Suggested Leverage:"), 6, 2)
         self.suggested_leverage = QLineEdit()
         self.suggested_leverage.setReadOnly(True)
         self.suggested_leverage.setStyleSheet("color: #7aff00; font-weight: bold;")
-        self.suggested_leverage.setToolTip("Suggested leverage based on notional.")
-        form_layout.addWidget(self.suggested_leverage, 3, 1) # <--- Replaces the fragmented line
+        form_layout.addWidget(self.suggested_leverage, 6, 3)
 
-        form_layout.addWidget(QLabel("Override Units:"), 3, 2)
+
+        # --- Row 7: Override Inputs (Simplified Labels) ---
+        form_layout.addWidget(QLabel("Position/Lot Size:"), 7, 0)
         self.units_override = QDoubleSpinBox()
         self.units_override.setRange(0, 1_000_000_000)
         self.units_override.setValue(0.0)
         self.units_override.setDecimals(4)
-        self.units_override.setToolTip("Optional: Enter units (must not exceed suggested). 0 to use suggested.")
+        self.units_override.setToolTip("Enter desired lot size. 0 means use suggested value.")
         self.units_override.valueChanged.connect(self.recalculate)
-        form_layout.addWidget(self.units_override, 3, 3)
+        form_layout.addWidget(self.units_override, 7, 1)
 
-        # (Row 4) Override Leverage & Execute Button
-        form_layout.addWidget(QLabel("Override Leverage:"), 4, 0)
+        form_layout.addWidget(QLabel("Leverage:"), 7, 2)
         self.leverage_override = QDoubleSpinBox()
         self.leverage_override.setRange(0, 100)
         self.leverage_override.setValue(0.0)
         self.leverage_override.setDecimals(1)
-        self.leverage_override.setToolTip("Optional: Enter leverage (must not exceed suggested). 0 to use suggested.")
+        self.leverage_override.setToolTip("Enter desired leverage. 0 means use suggested value.")
         self.leverage_override.valueChanged.connect(self.recalculate)
-        form_layout.addWidget(self.leverage_override, 4, 1)
+        form_layout.addWidget(self.leverage_override, 7, 3)
 
-        self.execute_button = QPushButton("EXECUTE TRADE (1% RISK)")
+        # --- Row 8: Execution Button ---
+        self.execute_button = QPushButton("PLACE ORDER")
         self.execute_button.setObjectName("ExecuteButton")
         self.execute_button.clicked.connect(self.execute_trade)
-        form_layout.addWidget(self.execute_button, 4, 2, 1, 2) # Span across two columns
+        form_layout.addWidget(self.execute_button, 8, 0, 1, 4) 
 
         form_group.setLayout(form_layout)
 
         # ------------------- Stats and Info Group -------------------
-        info_group = QGroupBox("DAILY LIMITS & STATS")
+        info_group = QGroupBox("DAILY LIMITS & RISK SUMMARY")
         info_layout = QVBoxLayout()
         info_layout.setContentsMargins(15, 30, 15, 15)
 
@@ -490,24 +550,25 @@ class RiskManagerApp(QWidget):
         input_vbox = QVBoxLayout()
         input_vbox.addWidget(form_group)
         input_vbox.addWidget(info_group)
-        input_vbox.addStretch(1) # Pushes content to the top
+        input_vbox.addStretch(1) 
         input_container.setLayout(input_vbox)
 
         # ------------------- Chart and History (Right side) -------------------
         right_widget = QWidget()
         right_vbox = QVBoxLayout()
-        right_vbox.setSpacing(15)
+        right_vbox.setSpacing(10)
 
-        # Chart
-        chart_group = QGroupBox("INTEGRATED CANDLESTICK CHART (Simulated)")
+        # Chart Group: Chart initialization uses the currently selected symbol
+        chart_group = QGroupBox("CHART")
         chart_layout = QVBoxLayout()
-        self.chart_widget = MatplotlibWidget()
+        # Initialize the chart with the current symbol
+        self.chart_widget = MatplotlibWidget(self.symbol_input.currentText()) 
         chart_layout.addWidget(self.chart_widget)
         chart_group.setLayout(chart_layout)
-        right_vbox.addWidget(chart_group)
+        right_vbox.addWidget(chart_group, 2) 
 
         # Trade History Table
-        history_group = QGroupBox("TRADE HISTORY")
+        history_group = QGroupBox("TODAY'S TRADE LOG")
         history_layout = QVBoxLayout()
         self.history_table = QTableWidget()
         self.history_table.setColumnCount(8)
@@ -519,7 +580,7 @@ class RiskManagerApp(QWidget):
         self.history_table.setAlternatingRowColors(True)
         history_layout.addWidget(self.history_table)
         history_group.setLayout(history_layout)
-        right_vbox.addWidget(history_group)
+        right_vbox.addWidget(history_group, 1) 
 
         right_widget.setLayout(right_vbox)
 
@@ -527,8 +588,7 @@ class RiskManagerApp(QWidget):
         splitter.addWidget(input_container)
         splitter.addWidget(right_widget)
 
-        # Set initial sizes for the splitter sections
-        splitter.setSizes([450, 950]) # Approx 1:2 ratio
+        splitter.setSizes([450, 950])
 
         main_layout.addWidget(splitter)
 
@@ -540,25 +600,57 @@ class RiskManagerApp(QWidget):
 
         self.setLayout(main_layout)
 
+    # --- New Method to Update Chart ---
+    def update_chart_display(self):
+        """Calls the chart widget to update the plot based on the selected symbol."""
+        selected_symbol = self.symbol_input.currentText()
+        self.chart_widget.plot_chart(selected_symbol)
+        
     # --- CORE LOGIC METHODS ---
 
     def recalculate(self):
-        """Calculates suggested position size and leverage based on 1% risk."""
+        """Calculates suggested position size and leverage based on 1% risk and selected SL method."""
         try:
+            # --- 0. Initial Setup ---
             balance = self.balance_input.value()
             entry = self.entry_input.value()
-            sl = self.sl_input.value()
+            sl_input_value = self.sl_input.value()
             side = self.side_input.currentText()
-            symbol = self.symbol_input.text().upper()
+            symbol = self.symbol_input.currentText().upper()
+            sl_mode = self.sl_method_input.currentText() 
+
+            self.unutilised_capital = balance
+            risk_amount = self.unutilised_capital * (RISK_PERCENT / 100.0)
+
+            # Reset dynamic labels/fields
+            self.max_leverage_info.setText("N/A")
+            sl_distance = 0.0
             
-            # 1. Calculate Risk Amount (1% of Balance)
-            risk_amount = balance * (RISK_PERCENT / 100.0)
-            
-            # 2. Calculate Stop Loss Distance
-            if side == "LONG":
-                sl_distance = entry - sl
-            else: # SHORT
-                sl_distance = sl - entry
+            # --- 1. Dynamic UI Update and Stop Loss Distance Calculation ---
+            if sl_mode == "SL Points":
+                self.sl_label_dynamic.setText("Stop Loss (Points):")
+                self.sl_input.setDecimals(4) 
+                self.sl_input.setValue(max(0.0001, self.sl_input.value())) 
+                
+                # Formula: (Sl points + 20 points)
+                sl_distance = sl_input_value + 20.0 
+                
+            elif sl_mode == "SL % Movement":
+                self.sl_label_dynamic.setText("Stop Loss (% Movement):")
+                self.sl_input.setDecimals(2)
+                self.sl_input.setValue(max(0.01, self.sl_input.value())) 
+                
+                # Formula: (Sl% movement + 0.2%)
+                sl_percent_total = sl_input_value + 0.2
+                
+                # Max Leverage Feature 
+                if sl_input_value > 0:
+                    max_leverage = 100.0 / sl_input_value
+                    self.max_leverage_info.setText(f"{max_leverage:.1f}x")
+                
+                # SL distance (in currency terms)
+                sl_distance = (sl_percent_total / 100.0) * entry
+
 
             if sl_distance <= 0:
                 self.suggested_units.setText("SL Error")
@@ -566,15 +658,15 @@ class RiskManagerApp(QWidget):
                 self.execute_button.setEnabled(False)
                 self.info_label.setText(
                     f"<b style='color:#ff6347;'>RISK CALCULATION ERROR:</b> "
-                    f"Stop Loss ({sl:,.2f}) must be placed correctly for a {side} trade relative to Entry ({entry:,.2f})."
+                    f"Stop Loss input is invalid or too small."
                 )
                 return
 
-            # 3. Calculate Suggested Units (Position Size)
+            # --- 2. Calculate Suggested Units (Position Size / Lot Size) ---
             suggested_units_val = risk_amount / sl_distance
             self.suggested_units.setText(f"{suggested_units_val:,.4f}")
 
-            # 4. Calculate Suggested Leverage
+            # --- 3. Calculate Suggested Leverage ---
             position_notional = suggested_units_val * entry
             suggested_leverage_val = position_notional / balance
             
@@ -583,28 +675,32 @@ class RiskManagerApp(QWidget):
             
             self.suggested_leverage.setText(f"{rounded_leverage:.1f}x")
             
-            # 5. Check Overrides and Limits
-            units_to_use = self.units_override.value() if self.units_override.value() > 0 else suggested_units_val
-            leverage_to_use = self.leverage_override.value() if self.leverage_override.value() > 0 else rounded_leverage
+            # --- 4. Check Overrides and Limits ---
+            units_override_val = self.units_override.value()
+            leverage_override_val = self.leverage_override.value()
+
+            # Units/Leverage to use for validation/summary (use override if > 0)
+            units_to_use = units_override_val if units_override_val > 0 else suggested_units_val
+            leverage_to_use = leverage_override_val if leverage_override_val > 0 else rounded_leverage
             
             is_valid = True
             msg = ""
             limit_msg = ""
             
-            # Override Check
-            if units_to_use > suggested_units_val * 1.0001: # Small buffer for float comparison
+            # Override Check (only block if override *exceeds* suggested)
+            if units_override_val > suggested_units_val * 1.0001: 
                 is_valid = False
-                msg = f"Override Units ({units_to_use:,.4f}) **exceeds** Max ({suggested_units_val:,.4f})."
-            elif leverage_to_use > rounded_leverage * 1.0001:
+                msg = f"Position/Lot Size ({units_override_val:,.4f}) **exceeds** Max Suggested ({suggested_units_val:,.4f}) set by 1% risk."
+            elif leverage_override_val > rounded_leverage * 1.0001:
                 is_valid = False
-                msg = f"Override Leverage ({leverage_to_use:.1f}x) **exceeds** Suggested ({rounded_leverage:.1f}x)."
+                msg = f"Leverage ({leverage_override_val:.1f}x) **exceeds** Max Suggested ({rounded_leverage:.1f}x) based on 1% risk."
             elif units_to_use <= 0 or leverage_to_use <= 0:
                  is_valid = False
-                 msg = "Units and Leverage must be positive values."
+                 msg = "Position/Lot Size and Leverage must be positive values."
             else:
                 msg = (
-                    f"Units: {units_to_use:,.4f}, "
-                    f"Leverage: {leverage_to_use:.1f}x. Max Risk: <b>${risk_amount:,.2f}</b>."
+                    f"Lot Size: {units_to_use:,.4f}, "
+                    f"Leverage: {leverage_to_use:.1f}x. Max Risk: <b>${risk_amount:,.2f}</b> (1% of Unutilised Capital)."
                 )
                 
             # Daily Limit Check
@@ -628,7 +724,7 @@ class RiskManagerApp(QWidget):
             else:
                 self.execute_button.setEnabled(True)
                 final_msg_color = '#7aff00'
-                final_msg_header = "READY TO EXECUTE"
+                final_msg_header = "READY"
                 final_msg_content = msg
             
             # Construct the Info Label text
@@ -650,7 +746,6 @@ class RiskManagerApp(QWidget):
     def execute_trade(self):
         """Simulates trade execution and logs to history."""
         
-        # Re-check validation one last time (prevents execution on stale valid state)
         if not self.execute_button.isEnabled():
             QMessageBox.critical(self, "Execution Blocked", "Trade cannot be executed due to risk or daily limit violations.")
             self.recalculate()
@@ -660,24 +755,33 @@ class RiskManagerApp(QWidget):
             balance = self.balance_input.value()
             risk_amount = balance * (RISK_PERCENT / 100.0)
             
-            # Use calculated or overridden values
-            suggested_units_val = float(self.suggested_units.text().replace(',', ''))
-            rounded_leverage = float(self.suggested_leverage.text().replace('x', ''))
+            try:
+                suggested_units_val = float(self.suggested_units.text().replace(',', ''))
+                rounded_leverage = float(self.suggested_leverage.text().replace('x', ''))
+            except ValueError:
+                QMessageBox.critical(self, "Execution Error", "Invalid calculated units or leverage. Cannot execute.")
+                return
 
+            # Use override values if set, otherwise use suggested values.
             units_to_use = self.units_override.value() if self.units_override.value() > 0 else suggested_units_val
             leverage_to_use = self.leverage_override.value() if self.leverage_override.value() > 0 else rounded_leverage
 
             trade = {
                 "timestamp": datetime.now().isoformat(),
-                "symbol": self.symbol_input.text().upper(),
+                "symbol": self.symbol_input.currentText().upper(),
                 "side": self.side_input.currentText(),
+                "order_type": self.order_type_input.currentText(),
                 "entry_price": self.entry_input.value(),
-                "stop_loss": self.sl_input.value(),
+                "stop_loss": self.sl_input.value(), 
+                "sl_mode": self.sl_method_input.currentText(),
                 "units": units_to_use,
                 "leverage": leverage_to_use,
+                "tp1_price": self.tp1_price.value(),
+                "tp1_percent": self.tp1_percent.value(),
+                "tp2_price": self.tp2_price.value(),
                 "risk_usd": risk_amount
             }
-
+            
             self.data["trades"].append(trade)
             
             # Update Daily Stats
@@ -689,13 +793,13 @@ class RiskManagerApp(QWidget):
             
             save_data(self.data)
             self.refresh_ui()
-            self.recalculate() # Re-evaluate limits after execution
+            self.recalculate()
             
             QMessageBox.information(
                 self, 
-                "Trade Executed", 
-                f"Trade for {trade['units']:,.4f} {trade['symbol']} executed with {leverage_to_use:.1f}x leverage.\n"
-                f"Max Risk: ${trade['risk_usd']:,.2f}"
+                "Order Placed", 
+                f"Order for {trade['units']:,.4f} {trade['symbol']} placed at {leverage_to_use:.1f}x leverage.\n"
+                f"SL Mode: {trade['sl_mode']}. Max Risk: ${trade['risk_usd']:,.2f}"
             )
             
         except Exception as e:
@@ -708,14 +812,22 @@ class RiskManagerApp(QWidget):
         # Display the 20 most recent trades
         for row, trade in enumerate(reversed(self.data["trades"][-20:])):
             self.history_table.insertRow(row)
-            # Use locale-independent formatting for display consistency
             time_str = datetime.fromisoformat(trade["timestamp"]).strftime("%Y-%m-%d %H:%M:%S")
 
             self.history_table.setItem(row, 0, QTableWidgetItem(time_str))
             self.history_table.setItem(row, 1, QTableWidgetItem(trade["symbol"]))
             self.history_table.setItem(row, 2, QTableWidgetItem(trade["side"]))
+            
+            sl_mode = trade.get("sl_mode", "Points")
+            sl_value = trade["stop_loss"]
+            
+            if sl_mode == "SL % Movement":
+                sl_display = f"{sl_value:,.2f}%"
+            else: # SL Points
+                sl_display = f"{sl_value:,.2f} Pts"
+                
             self.history_table.setItem(row, 3, QTableWidgetItem(f"{trade['entry_price']:,.4f}"))
-            self.history_table.setItem(row, 4, QTableWidgetItem(f"{trade['stop_loss']:,.4f}"))
+            self.history_table.setItem(row, 4, QTableWidgetItem(sl_display)) 
             self.history_table.setItem(row, 5, QTableWidgetItem(f"{trade['units']:,.4f}"))
             self.history_table.setItem(row, 6, QTableWidgetItem(f"{trade['leverage']:.1f}x"))
             self.history_table.setItem(row, 7, QTableWidgetItem(f"${trade['risk_usd']:,.2f}"))
@@ -737,21 +849,19 @@ class RiskManagerApp(QWidget):
         )
 
         if reply == QMessageBox.Yes:
-            # Re-initialize today's stats to empty
             self.data["stats"][self.today] = {"total": 0, "by_symbol": {}}
             save_data(self.data)
-            self.recalculate() # Refresh UI with new limits
+            self.recalculate()
             QMessageBox.information(self, "Reset Complete", "Daily trade statistics have been reset.")
 
 
 if __name__ == '__main__':
     app = QApplication(sys.argv)
-    app.setStyleSheet(QSS_STYLE) # Apply dark theme globally
+    app.setStyleSheet(QSS_STYLE)
     
-    # Check for pandas/numpy/mplfinance compatibility issue on some systems
+    # Check for library dependencies before showing the main window
     try:
         # Check if the MatplotlibWidget can be instantiated before showing the main window
-        # This helps catch library dependency issues early.
         _ = MatplotlibWidget() 
     except Exception as e:
         QMessageBox.critical(None, "Library Error", 
