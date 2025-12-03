@@ -11,9 +11,11 @@ Features implemented:
 - Supports setting Take Profit (TP) levels (TP 1 Price, TP 1 % Position, TP 2 Price).
 - Simplified UI with concise labels and required toggles (Symbol, SL Method, Side, Order Type).
 - Blocks execution if Position/Lot Size or Leverage exceeds suggested 1% risk limits.
-- Daily limits: max 4 trades per day overall, max 2 trades per symbol per day
-- Persists trade history and daily stats in a local JSON file (trades.json)
+- Daily limits: max 4 trades per day overall, max 2 trades per symbol per day.
+- Persists trade history and daily stats in a local JSON file (trades.json).
 - INTEGRATED: Matplotlib/mplfinance Candlestick Chart with dynamically updating symbols.
+- Symbol QComboBox acts as a dynamic search bar with filtering.
+- MODIFIED: Removed the "RESET DAILY STATS" button.
 
 Requirements:
 - Python 3.8+
@@ -408,9 +410,15 @@ class RiskManagerApp(QWidget):
         self.symbol_input = QComboBox()
         self.symbol_input.addItems(BROKER_SYMBOLS)
         self.symbol_input.setToolTip("Select the trading symbol (simulated broker feed).")
+        
+        # --- Dynamic Search/Filter Bar Setup ---
+        self.symbol_input.setEditable(True) 
+        self.symbol_input.completer().setFilterMode(Qt.MatchContains)
+        self.symbol_input.setInsertPolicy(QComboBox.NoInsert)
+        
         # Connect to both recalculate (for risk) and chart update
         self.symbol_input.currentIndexChanged.connect(self.recalculate)
-        self.symbol_input.currentIndexChanged.connect(self.update_chart_display) # <-- CHART UPDATE CONNECTION
+        self.symbol_input.currentIndexChanged.connect(self.update_chart_display) 
         form_layout.addWidget(self.symbol_input, 0, 3)
 
         # --- Row 1: Side & Order Type ---
@@ -445,6 +453,8 @@ class RiskManagerApp(QWidget):
         form_layout.addWidget(self.sl_method_input, 2, 3)
 
         # --- Row 3: Stop Loss Input & Max Leverage ---
+        # NOTE: This single input field is used for BOTH points and percentage.
+        # The label (sl_label_dynamic) and decimals change dynamically when SL Method is switched.
         self.sl_label_dynamic = QLabel("Stop Loss (Points):") 
         form_layout.addWidget(self.sl_label_dynamic, 3, 0)
         self.sl_input = QDoubleSpinBox()
@@ -536,13 +546,8 @@ class RiskManagerApp(QWidget):
         self.info_label.setWordWrap(True)
         info_layout.addWidget(self.info_label)
 
-        reset_layout = QHBoxLayout()
-        self.reset_button = QPushButton("RESET DAILY STATS")
-        self.reset_button.setObjectName("ResetButton")
-        self.reset_button.clicked.connect(self.reset_daily_stats)
-        reset_layout.addWidget(self.reset_button)
-        info_layout.addLayout(reset_layout)
-
+        # --- REMOVED: Reset button logic and layout here ---
+        
         info_group.setLayout(info_layout)
 
         # Group both forms into a vertical container
@@ -616,7 +621,10 @@ class RiskManagerApp(QWidget):
             entry = self.entry_input.value()
             sl_input_value = self.sl_input.value()
             side = self.side_input.currentText()
-            symbol = self.symbol_input.currentText().upper()
+            
+            # Use current text from the now editable QComboBox
+            symbol = self.symbol_input.currentText().upper() 
+            
             sl_mode = self.sl_method_input.currentText() 
 
             self.unutilised_capital = balance
@@ -626,8 +634,9 @@ class RiskManagerApp(QWidget):
             self.max_leverage_info.setText("N/A")
             sl_distance = 0.0
             
-            # --- 1. Dynamic UI Update and Stop Loss Distance Calculation ---
+            # --- 1. Dynamic UI Update and Stop Loss Distance Calculation (SL Input Method) ---
             if sl_mode == "SL Points":
+                # Explicitly set UI for SL Points
                 self.sl_label_dynamic.setText("Stop Loss (Points):")
                 self.sl_input.setDecimals(4) 
                 self.sl_input.setValue(max(0.0001, self.sl_input.value())) 
@@ -636,6 +645,7 @@ class RiskManagerApp(QWidget):
                 sl_distance = sl_input_value + 20.0 
                 
             elif sl_mode == "SL % Movement":
+                # Explicitly set UI for SL % Movement
                 self.sl_label_dynamic.setText("Stop Loss (% Movement):")
                 self.sl_input.setDecimals(2)
                 self.sl_input.setValue(max(0.01, self.sl_input.value())) 
@@ -839,21 +849,7 @@ class RiskManagerApp(QWidget):
                 if item:
                     item.setForeground(color)
 
-    def reset_daily_stats(self):
-        """Resets the daily trade count."""
-        reply = QMessageBox.question(
-            self, 
-            'Reset Daily Stats',
-            "Are you sure you want to reset today's trade count and symbol limits? This will NOT delete trade history.", 
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No
-        )
-
-        if reply == QMessageBox.Yes:
-            self.data["stats"][self.today] = {"total": 0, "by_symbol": {}}
-            save_data(self.data)
-            self.recalculate()
-            QMessageBox.information(self, "Reset Complete", "Daily trade statistics have been reset.")
-
+    # REMOVED: The reset_daily_stats method has been removed entirely.
 
 if __name__ == '__main__':
     app = QApplication(sys.argv)
